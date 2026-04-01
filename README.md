@@ -1,4 +1,7 @@
 # Auto Click con Python
+Solo debes cambiar la posicion de donde quieres hacer click y darle instrucciones. 
+Se usa con Python3 en adelante.
+
 
 Script simple para automatizar este ciclo:
 
