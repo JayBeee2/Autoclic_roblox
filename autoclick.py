@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+import threading
 import time
 
 import pyautogui
@@ -92,7 +93,7 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Modo especial: N clics/s en (x,y) durante --click-phase s, "
             "luego mantener --hold-key abajo --hold-duration s; se repite. "
-            "Si omites --x/--y usa 931 y 559."
+            "Si omites --x/--y usa coordenadas por defecto del script."
         ),
     )
     parser.add_argument(
@@ -118,6 +119,21 @@ def parse_args() -> argparse.Namespace:
         type=str,
         default="w",
         help="Tecla a mantener pulsada en --click-hold-w.",
+    )
+    parser.add_argument(
+        "--space-interval",
+        type=float,
+        default=2.0,
+        help=(
+            "Con --click-hold-w: cada cuantos segundos pulsar espacio (rafaga). "
+            "0 = no pulsar espacio."
+        ),
+    )
+    parser.add_argument(
+        "--space-burst",
+        type=int,
+        default=2,
+        help="Pulsaciones de espacio por rafaga (--click-hold-w). Por defecto 2.",
     )
     return parser.parse_args()
 
@@ -162,10 +178,17 @@ def run_click_hold_w(args: argparse.Namespace, exec_start: float) -> None:
         raise ValueError("--cps debe ser mayor que 0.")
     if args.click_phase <= 0 or args.hold_duration <= 0:
         raise ValueError("--click-phase y --hold-duration deben ser mayores que 0.")
+    if args.space_interval < 0:
+        raise ValueError("--space-interval no puede ser negativo.")
+    if args.space_interval > 0 and args.space_burst < 1:
+        raise ValueError("--space-burst debe ser >= 1 cuando --space-interval > 0.")
 
     interval = 1.0 / args.cps
     click_total = 0
     w_sessions = 0
+    space_bursts_done = [0]
+    stop_space = threading.Event()
+    space_thread = None
     cycle = 0
     infinite = args.repeat == 0
 
@@ -180,7 +203,24 @@ def run_click_hold_w(args: argparse.Namespace, exec_start: float) -> None:
         print("Bucle infinito: para detener, Ctrl+C.")
     else:
         print(f"Ciclos limitados: {args.repeat} (luego termina solo).")
+    if args.space_interval > 0:
+        print(
+            f"Espacio: cada {args.space_interval}s se pulsa {args.space_burst} vez/veces "
+            "(en paralelo al resto)."
+        )
     apply_start_delay(args)
+
+    def space_worker() -> None:
+        while True:
+            if stop_space.wait(timeout=args.space_interval):
+                return
+            for _ in range(args.space_burst):
+                pyautogui.press("space")
+            space_bursts_done[0] += 1
+
+    if args.space_interval > 0:
+        space_thread = threading.Thread(target=space_worker, daemon=True)
+        space_thread.start()
 
     try:
         while infinite or cycle < args.repeat:
@@ -200,7 +240,8 @@ def run_click_hold_w(args: argparse.Namespace, exec_start: float) -> None:
                 te = format_elapsed(time.monotonic() - exec_start)
                 print(
                     f"{prefix}  -> clic #{click_total} en ({args.x}, {args.y}) | "
-                    f"sesiones tecla: {w_sessions} | ejecucion: {te}",
+                    f"sesiones {args.hold_key}: {w_sessions} | "
+                    f"rafagas espacio: {space_bursts_done[0]} | ejecucion: {te}",
                     flush=True,
                 )
                 elapsed = time.monotonic() - t0
@@ -223,22 +264,39 @@ def run_click_hold_w(args: argparse.Namespace, exec_start: float) -> None:
             te = format_elapsed(time.monotonic() - exec_start)
             print(
                 f"{prefix}Clics: {click_total}  |  "
-                f"Sesiones '{args.hold_key}': {w_sessions}  (tecla soltada) | ejecucion: {te}"
+                f"Sesiones '{args.hold_key}': {w_sessions}  (tecla soltada) | "
+                f"rafagas espacio: {space_bursts_done[0]} | ejecucion: {te}"
             )
 
     except KeyboardInterrupt:
+        space_presses = space_bursts_done[0] * args.space_burst if args.space_interval > 0 else 0
         print(
             f"\n\nResumen — Clics totales: {click_total}. "
             f"Sesiones mantener '{args.hold_key}': {w_sessions}."
         )
+        if args.space_interval > 0:
+            print(
+                f"Rafagas espacio: {space_bursts_done[0]} "
+                f"({space_presses} pulsaciones de espacio en total)."
+            )
         raise
+    finally:
+        stop_space.set()
+        if space_thread is not None:
+            space_thread.join(timeout=args.space_interval + 3.0)
 
     te = format_elapsed(time.monotonic() - exec_start)
+    space_presses = space_bursts_done[0] * args.space_burst if args.space_interval > 0 else 0
     print(
         f"\nResumen final — Clics totales: {click_total}. "
-        f"Sesiones mantener '{args.hold_key}': {w_sessions}. "
-        f"Tiempo en ejecucion: {te}."
+        f"Sesiones mantener '{args.hold_key}': {w_sessions}."
     )
+    if args.space_interval > 0:
+        print(
+            f"Rafagas espacio: {space_bursts_done[0]} "
+            f"({space_presses} pulsaciones de espacio en total)."
+        )
+    print(f"Tiempo en ejecucion: {te}.")
 
 
 def run_probe_mode(exec_start: float) -> None:
@@ -300,9 +358,9 @@ def main() -> int:
     exec_start = time.monotonic()
     if args.click_hold_w:
         if args.x is None:
-            args.x = 931
+            args.x = 1035
         if args.y is None:
-            args.y = 559
+            args.y = 515
         mode = "click_hold_w"
     else:
         mode = resolve_mode(args)
